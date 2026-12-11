@@ -12,10 +12,24 @@ import { DEFAULT_MODEL, type UserSettings, defaultsFor } from "./settings";
 
 export class OpenRouterError extends Error {}
 
+/** Ціна в доларах за мільйон токенів: вхідних і вихідних. */
+export interface Price {
+  prompt: number;
+  completion: number;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;
   modalities: readonly string[];
+  /** null — OpenRouter ціни не дав або вона змінна (маршрутизатори). */
+  price: Price | null;
+}
+
+/** Модель у переліку вибору: ідентифікатор і, якщо відома, ціна. */
+export interface ModelChoice {
+  id: string;
+  price?: Price | null;
 }
 
 const BASE_URL = "https://openrouter.ai/api/v1";
@@ -316,7 +330,72 @@ export async function processTranscript(
 
 // ── Каталог моделей ──────────────────────────────────────────────────────────
 
+interface CatalogItem {
+  id?: string;
+  name?: string;
+  architecture?: { input_modalities?: string[] };
+  pricing?: { prompt?: string | number; completion?: string | number };
+}
+
+/**
+ * OpenRouter віддає ціну за один токен рядком ("0.000000825"). Людині
+ * зручніше за мільйон. Маршрутизатори на кшталт openrouter/auto мають -1:
+ * ціна залежить від того, куди піде запит, тож для них ціни немає.
+ */
+export function parsePrice(pricing: CatalogItem["pricing"]): Price | null {
+  if (pricing?.prompt === undefined || pricing?.completion === undefined) return null;
+  const prompt = Number(pricing.prompt);
+  const completion = Number(pricing.completion);
+  if (!Number.isFinite(prompt) || !Number.isFinite(completion)) return null;
+  if (prompt < 0 || completion < 0) return null;
+  return { prompt: perMillion(prompt), completion: perMillion(completion) };
+}
+
+function perMillion(perToken: number): number {
+  return Math.round(perToken * 1e12) / 1e6;
+}
+
+/**
+ * Ключ для впорядкування: вхід і вихід разом. Для бота це чесна мірка:
+ * у розшифровці текст на вході й на виході приблизно однакової довжини.
+ * Моделі без ціни йдуть у кінець.
+ */
+function priceRank(price: Price | null | undefined): number {
+  return price ? price.prompt + price.completion : Number.POSITIVE_INFINITY;
+}
+
+export function byPrice<T extends ModelChoice>(models: readonly T[]): T[] {
+  // sort стабільний, тож за однакової ціни лишається вихідний порядок.
+  return [...models].sort((a, b) => {
+    const left = priceRank(a.price);
+    const right = priceRank(b.price);
+    if (left === right) return 0;
+    return left < right ? -1 : 1;
+  });
+}
+
+/**
+ * Готові переліки (пресети) з цінами з каталогу, від найдешевшої.
+ * Моделі, яких у каталозі вже немає, прибираються. Якщо каталог
+ * недоступний, перелік лишається як є, без цін.
+ */
+export async function rankModels(env: Env, ids: readonly string[]): Promise<ModelChoice[]> {
+  const catalog = await listModels(env);
+  if (catalog.length === 0) return ids.map((id) => ({ id }));
+  const known = new Map(catalog.map((model) => [model.id, model]));
+  return byPrice(
+    ids
+      .filter((id) => known.has(id))
+      .map((id) => ({ id, price: known.get(id)?.price ?? null })),
+  );
+}
+
 let catalogCache: { models: ModelInfo[]; at: number } | null = null;
+
+/** Для тестів: забути збережений каталог. */
+export function resetCatalogCache(): void {
+  catalogCache = null;
+}
 const CATALOG_TTL_MS = 3_600_000;
 
 export async function listModels(env: Env): Promise<ModelInfo[]> {
@@ -328,17 +407,14 @@ export async function listModels(env: Env): Promise<ModelInfo[]> {
     const response = await fetch(`${BASE_URL}/models`, { headers: headers(env) });
     if (!response.ok) return catalogCache?.models ?? [];
 
-    const payload = (await response.json()) as {
-      data?: { id?: string; name?: string; architecture?: { input_modalities?: string[] } }[];
-    };
+    const payload = (await response.json()) as { data?: CatalogItem[] };
     const models = (payload.data ?? [])
-      .filter((item): item is { id: string } => Boolean(item.id))
+      .filter((item): item is CatalogItem & { id: string } => Boolean(item.id))
       .map((item) => ({
         id: item.id,
-        name: (item as { name?: string }).name ?? item.id,
-        modalities:
-          (item as { architecture?: { input_modalities?: string[] } }).architecture
-            ?.input_modalities ?? [],
+        name: item.name ?? item.id,
+        modalities: item.architecture?.input_modalities ?? [],
+        price: parsePrice(item.pricing),
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
 
@@ -355,24 +431,21 @@ export async function searchModels(
   options: { imageOnly?: boolean; limit?: number } = {},
 ): Promise<ModelInfo[]> {
   const limit = options.limit ?? 12;
-  let models = await listModels(env);
+  // Варіанти :batch працюють лише через пакетний API, бот ними
+  // скористатися не може, хоч ціна в них і нижча.
+  let models = (await listModels(env)).filter((model) => !model.id.endsWith(":batch"));
   if (options.imageOnly) {
     models = models.filter((model) => model.modalities.includes("image"));
   }
   const needle = query.trim().toLowerCase();
-  if (!needle) return models.slice(0, limit);
+  const matches = needle
+    ? models.filter(
+        (model) =>
+          model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle),
+      )
+    : models;
 
-  return models
-    .filter(
-      (model) =>
-        model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle),
-    )
-    .sort((a, b) => {
-      const aStarts = a.id.toLowerCase().startsWith(needle) ? 0 : 1;
-      const bStarts = b.id.toLowerCase().startsWith(needle) ? 0 : 1;
-      return aStarts - bStarts || a.id.localeCompare(b.id);
-    })
-    .slice(0, limit);
+  return byPrice(matches).slice(0, limit);
 }
 
 /** true/false, або null якщо каталог недоступний і перевірити нічим. */

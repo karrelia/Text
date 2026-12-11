@@ -18,6 +18,7 @@ import {
   fetchCredits,
   listModels,
   modelExists,
+  rankModels,
   searchModels,
 } from "../openrouter";
 import {
@@ -325,7 +326,7 @@ async function handleModel(
   if (!query) {
     await tg.sendMessage(chatId, texts.MODEL_HELP(user.llmModel), {
       html: true,
-      keyboard: modelsKeyboard(PRESET_LLM_MODELS, user.llmModel),
+      keyboard: modelsKeyboard(await rankModels(env, PRESET_LLM_MODELS), user.llmModel),
     });
     return;
   }
@@ -351,12 +352,9 @@ async function handleModel(
     return;
   }
 
-  await tg.sendMessage(chatId, `Знайшов за запитом «${texts.escapeHtml(query)}»:`, {
+  await tg.sendMessage(chatId, texts.FOUND_MODELS(query), {
     html: true,
-    keyboard: modelsKeyboard(
-      matches.map((model) => model.id),
-      user.llmModel,
-    ),
+    keyboard: modelsKeyboard(matches, user.llmModel),
   });
 }
 
@@ -465,11 +463,10 @@ async function handleVision(
   const user = await loadSettings(env, userId);
 
   if (!query) {
-    const models = await searchModels(env, "", { imageOnly: true, limit: 8 });
     await tg.sendMessage(chatId, texts.VISION_HELP(user.visionModel), {
       html: true,
       keyboard: modelsKeyboard(
-        models.length > 0 ? models.map((model) => model.id) : PRESET_VISION_MODELS,
+        await rankModels(env, PRESET_VISION_MODELS),
         user.visionModel,
         PREFIX.vision,
       ),
@@ -503,13 +500,9 @@ async function handleVision(
     return;
   }
 
-  await tg.sendMessage(chatId, `Знайшов за запитом «${texts.escapeHtml(query)}»:`, {
+  await tg.sendMessage(chatId, texts.FOUND_MODELS(query), {
     html: true,
-    keyboard: modelsKeyboard(
-      matches.map((model) => model.id),
-      user.visionModel,
-      PREFIX.vision,
-    ),
+    keyboard: modelsKeyboard(matches, user.visionModel, PREFIX.vision),
   });
 }
 
