@@ -38,11 +38,11 @@ class Settings(BaseSettings):
     groq_whisper_model: str = "whisper-large-v3"
 
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_audio_model: str = "google/gemini-2.5-flash"
+    openrouter_audio_model: str = "google/gemini-3.8-flash"
     openrouter_app_url: str = "https://github.com/karrelia/Text"
     openrouter_app_title: str = "Voice2Text UA Bot"
 
-    llm_model: str = "google/gemini-2.5-flash"
+    llm_model: str = "google/gemini-3.8-flash"
     llm_temperature: float = 0.2
 
     max_audio_seconds: int = 5400

@@ -93,7 +93,7 @@ MODEL_HELP = (
     "Обери зі списку нижче або знайди будь-яку модель OpenRouter:\n"
     "<code>/model gemini</code>, <code>/model claude</code>, <code>/model llama</code>\n\n"
     "Щоб задати точний ідентифікатор:\n"
-    "<code>/model anthropic/claude-sonnet-4.5</code>\n\n"
+    "<code>/model anthropic/claude-sonnet-5.5</code>\n\n"
     "Зараз: <code>{current}</code>"
 )
 

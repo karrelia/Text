@@ -95,6 +95,11 @@ export const ERROR_TOO_BIG =
 export const ERROR_GENERIC = (error: string) =>
   `⚠️ Не вдалося обробити запис.\n\n<code>${escapeHtml(error)}</code>`;
 
+export const MODEL_RETIRED = (from: string, to: string, kind: "llm" | "vision") =>
+  `ℹ️ Модель <code>${escapeHtml(from)}</code> більше недоступна на OpenRouter, ` +
+  `тож я використав типову <code>${escapeHtml(to)}</code> і надалі братиму її.\n` +
+  (kind === "vision" ? "Обрати іншу для фото: /vision" : "Обрати іншу: /model");
+
 export const SETTINGS_SAVED = "✅ Збережено.";
 export const RESET_DONE = "♻️ Налаштування скинуто до типових.";
 export const STALE_CHOICE = "Список застарів — виклич команду ще раз.";
@@ -139,7 +144,7 @@ export const MODEL_HELP = (current: string) =>
   "Обери зі списку нижче або знайди будь-яку модель OpenRouter:\n" +
   "<code>/model gemini</code>, <code>/model claude</code>\n\n" +
   "Щоб задати точний ідентифікатор:\n" +
-  "<code>/model anthropic/claude-sonnet-4.5</code>\n\n" +
+  "<code>/model anthropic/claude-sonnet-5.5</code>\n\n" +
   `Зараз: <code>${escapeHtml(current)}</code>`;
 
 export const NO_MATCHES = (query: string) =>
@@ -153,7 +158,7 @@ export const VISION_HELP = (current: string) =>
   "<b>Модель для читання фото</b>\n\n" +
   "Показані лише моделі, що приймають зображення.\n" +
   "Пошук: <code>/vision gemini</code>\n" +
-  "Точний ідентифікатор: <code>/vision google/gemini-2.5-pro</code>\n\n" +
+  "Точний ідентифікатор: <code>/vision anthropic/claude-haiku-5.5</code>\n\n" +
   `Зараз: <code>${escapeHtml(current)}</code>`;
 
 export const MODEL_NOT_VISION = (model: string) =>

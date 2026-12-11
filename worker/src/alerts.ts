@@ -23,7 +23,7 @@ import { TelegramClient } from "./telegram";
 export const ALERT_WINDOW_SECONDS = 1800;
 const DETAIL_LIMIT = 500;
 
-export type AlertKind = "update" | "cron" | "reminder" | "birthday" | "pipeline";
+export type AlertKind = "update" | "cron" | "reminder" | "birthday" | "pipeline" | "model";
 
 const TITLES: Record<AlertKind, string> = {
   update: "Збій обробки повідомлення",
@@ -31,6 +31,7 @@ const TITLES: Record<AlertKind, string> = {
   reminder: "Не вдалося надіслати нагадування",
   birthday: "Не вдалося надіслати привітання",
   pipeline: "Помилка обробки запису в іншого користувача",
+  model: "Типова модель у wrangler.toml більше недоступна на OpenRouter",
 };
 
 interface Throttle {
