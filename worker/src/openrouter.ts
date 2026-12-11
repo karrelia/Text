@@ -8,7 +8,7 @@ import {
   styleForNote,
   temperatureFor,
 } from "./prompts";
-import type { UserSettings } from "./settings";
+import { DEFAULT_MODEL, type UserSettings, defaultsFor } from "./settings";
 
 export class OpenRouterError extends Error {}
 
@@ -51,14 +51,130 @@ export function takeLastCost(): number | null {
   return cost;
 }
 
+// ── Зниклі моделі ────────────────────────────────────────────────────────────
+
+/**
+ * Так OpenRouter відповідає, коли моделі більше немає в каталозі або її
+ * ніхто не обслуговує: «google/gemini-2.5-flash is no longer available on
+ * OpenRouter: no provider serves this model anymore».
+ */
+const RETIRED_MODEL = /no longer available|no provider serves this model|is not a valid model id/i;
+
+export function isRetiredModelError(message: string): boolean {
+  return RETIRED_MODEL.test(message);
+}
+
+/** Запит пішов не на збережену модель, а на типову, бо збереженої вже немає. */
+export interface ModelSwap {
+  from: string;
+  to: string;
+  kind: "llm" | "vision";
+}
+
+/**
+ * Моделі, які OpenRouter у цьому ізоляті вже назвав зниклими. Для них
+ * одразу йдемо на типову й не витрачаємо зайвий запит на відмову.
+ */
+const retiredModels = new Set<string>();
+
+/**
+ * Заміни, про які ще не сказали людині й не прибрали з налаштувань. Як і
+ * `lastCost`, живуть у модулі: `complete` викликається з багатьох місць, і
+ * тягнути користувача крізь кожне заради рідкісної події — задорого.
+ */
+let pendingSwaps: ModelSwap[] = [];
+
+export function takeModelSwaps(): ModelSwap[] {
+  const swaps = pendingSwaps;
+  pendingSwaps = [];
+  return swaps;
+}
+
+/** Для тестів: забути, що якісь моделі вже бачили зниклими. */
+export function resetRetiredModels(): void {
+  retiredModels.clear();
+  pendingSwaps = [];
+}
+
+function hasImages(messages: unknown[]): boolean {
+  return messages.some((message) => {
+    const content = (message as { content?: unknown }).content;
+    return (
+      Array.isArray(content) &&
+      content.some((part) => (part as { type?: string })?.type === "image_url")
+    );
+  });
+}
+
+/**
+ * Куди йти, коли модель зникла: спершу типова з wrangler.toml, а якщо
+ * зникла саме вона — вбудована в код.
+ */
+function fallbackFor(env: Env, model: string, kind: ModelSwap["kind"]): string | null {
+  const defaults = defaultsFor(env);
+  const configured = kind === "vision" ? defaults.visionModel : defaults.llmModel;
+  for (const candidate of [configured, DEFAULT_MODEL]) {
+    if (candidate !== model && !retiredModels.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Запит до моделі. Якщо OpenRouter каже, що моделі більше немає, запит
+ * повторюється один раз на типовій, а заміна запам'ятовується, щоб
+ * обробник прибрав зниклу модель із налаштувань і сказав про це людині.
+ */
 export async function complete(
   env: Env,
   model: string,
   messages: unknown[],
   temperature: number,
 ): Promise<string> {
-  let lastError = "";
   lastCost = null;
+  const kind: ModelSwap["kind"] = hasImages(messages) ? "vision" : "llm";
+
+  if (!retiredModels.has(model)) {
+    try {
+      return await request(env, model, messages, temperature);
+    } catch (error) {
+      if (!(error instanceof OpenRouterError) || !isRetiredModelError(error.message)) throw error;
+      retiredModels.add(model);
+      const fallback = fallbackFor(env, model, kind);
+      if (!fallback) throw error;
+      console.log(`Модель ${model} зникла з OpenRouter, беру ${fallback}`);
+      return await swapTo(env, model, fallback, kind, messages, temperature);
+    }
+  }
+
+  const fallback = fallbackFor(env, model, kind);
+  if (!fallback) {
+    throw new OpenRouterError(`Модель ${model} більше недоступна на OpenRouter.`);
+  }
+  return await swapTo(env, model, fallback, kind, messages, temperature);
+}
+
+async function swapTo(
+  env: Env,
+  from: string,
+  to: string,
+  kind: ModelSwap["kind"],
+  messages: unknown[],
+  temperature: number,
+): Promise<string> {
+  const text = await request(env, to, messages, temperature);
+  if (!pendingSwaps.some((swap) => swap.from === from && swap.kind === kind)) {
+    pendingSwaps.push({ from, to, kind });
+  }
+  return text;
+}
+
+async function request(
+  env: Env,
+  model: string,
+  messages: unknown[],
+  temperature: number,
+): Promise<string> {
+  let lastError = "";
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let response: Response;

@@ -95,6 +95,11 @@ export const ERROR_TOO_BIG =
 export const ERROR_GENERIC = (error: string) =>
   `⚠️ Не вдалося обробити запис.\n\n<code>${escapeHtml(error)}</code>`;
 
+export const MODEL_RETIRED = (from: string, to: string, kind: "llm" | "vision") =>
+  `ℹ️ Модель <code>${escapeHtml(from)}</code> більше недоступна на OpenRouter, ` +
+  `тож я використав типову <code>${escapeHtml(to)}</code> і надалі братиму її.\n` +
+  (kind === "vision" ? "Обрати іншу для фото: /vision" : "Обрати іншу: /model");
+
 export const SETTINGS_SAVED = "✅ Збережено.";
 export const RESET_DONE = "♻️ Налаштування скинуто до типових.";
 export const STALE_CHOICE = "Список застарів — виклич команду ще раз.";

@@ -22,6 +22,7 @@ import {
   handleSpoken,
   rerun,
 } from "./pipeline";
+import { takeModelSwaps } from "./openrouter";
 import { READ_THRESHOLD } from "./reading";
 import {
   ageOn,
@@ -45,6 +46,8 @@ import { nextAfter } from "./recurrence";
 import { DEFAULT_TIMEZONE, formatLocal, localParts } from "./timezone";
 import {
   claimUpdate,
+  defaultsFor,
+  forgetModel,
   loadLastJob,
   menuPublished,
   rememberMenu,
@@ -246,6 +249,62 @@ export async function sendBirthdays(env: Env): Promise<number> {
 }
 
 export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
+  try {
+    await routeUpdate(env, update);
+  } finally {
+    await settleModelSwaps(env, update);
+  }
+}
+
+/**
+ * Якщо під час обробки збережена модель виявилась зниклою з OpenRouter,
+ * запит уже пішов на типову. Тут прибираємо зниклу з налаштувань людини
+ * і коротко кажемо їй про це. Якщо ж зникла сама типова з wrangler.toml,
+ * прибирати в людини нічого — пишемо власнику, щоб оновив конфіг.
+ * Ніколи не кидає: результат людина вже отримала.
+ */
+async function settleModelSwaps(env: Env, update: TgUpdate): Promise<void> {
+  const swaps = takeModelSwaps();
+  if (swaps.length === 0) return;
+
+  const query = update.callback_query;
+  const userId = query ? query.from.id : update.message?.from?.id;
+  const chatId = query ? query.message?.chat.id : update.message?.chat.id;
+
+  for (const swap of swaps) {
+    try {
+      const field = swap.kind === "vision" ? "visionModel" : "llmModel";
+      const cleared =
+        userId !== undefined && allowedUserIds(env).has(userId)
+          ? await forgetModel(env, userId, field, swap.from)
+          : false;
+
+      if (cleared && chatId !== undefined) {
+        const tg = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
+        await tg.sendMessage(chatId, texts.MODEL_RETIRED(swap.from, swap.to, swap.kind), {
+          html: true,
+        });
+        continue;
+      }
+
+      if (defaultsFor(env)[field] === swap.from) {
+        const variable = swap.kind === "vision" ? "VISION_MODEL" : "LLM_MODEL";
+        await alertOwner(
+          env,
+          "model",
+          new Error(
+            `${swap.from} більше недоступна. Поки що бот бере ${swap.to}; ` +
+              `заміни ${variable} у wrangler.toml і розгорни бота.`,
+          ),
+        );
+      }
+    } catch (error) {
+      console.error("Не вдалося прибрати зниклу модель", error);
+    }
+  }
+}
+
+async function routeUpdate(env: Env, update: TgUpdate): Promise<void> {
   if (await seenUpdate(env, update.update_id)) return;
   // Позначку в KV ставимо лише перед повільною обробкою — там, де Telegram
   // може не дочекатися відповіді й надіслати те саме оновлення вдруге.
