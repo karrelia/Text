@@ -88,25 +88,31 @@ export async function resetSettings(env: Env, userId: number): Promise<void> {
 }
 
 /**
- * Остання розшифровка користувача. Потрібна, щоб `/remind` без тексту
- * підхоплював щойно надиктоване — відповідати на повідомлення в Telegram
- * незручно, а це найчастіший сценарій.
+ * Останній прогін користувача: завдання, сказане й зчитане.
+ *
+ * Раніше це були три окремі ключі (`job:`, `last:`, `doc:`), і кожне
+ * голосове чи фото писало у KV два-три рази лише заради них. Безкоштовно
+ * записів лише 1 000 на добу, тож тепер усе лежить в одному записі
+ * `state:<userId>` і пишеться одним put на прогін.
+ *
+ * Кожне поле має свою позначку часу і живе добу від власного запису, як і
+ * раніше жили окремі ключі: фото не має продовжувати життя розшифровці
+ * вчорашнього голосового.
  */
 const LAST_TTL_SECONDS = 86_400;
+const stateKey = (userId: number) => `state:${userId}`;
 
-export async function saveLastTranscript(
-  env: Env,
-  userId: number,
-  text: string,
-): Promise<void> {
-  if (!text.trim()) return;
-  await env.SETTINGS.put(`last:${userId}`, text.trim(), {
-    expirationTtl: LAST_TTL_SECONDS,
-  });
+interface Stamped<T> {
+  value: T;
+  at: number;
 }
 
-export async function loadLastTranscript(env: Env, userId: number): Promise<string> {
-  return (await env.SETTINGS.get(`last:${userId}`)) ?? "";
+interface LastState {
+  job?: Stamped<LastJob>;
+  /** Сказане в останньому голосовому — для `/remind` без тексту. */
+  spoken?: Stamped<string>;
+  /** Останній зчитаний чи заповнений документ — для таблиці й бланків. */
+  document?: Stamped<string>;
 }
 
 /**
@@ -131,6 +137,68 @@ export interface LastJob {
    * аркуша.
    */
   note?: string;
+  /**
+   * Ключ цього запису в історії. Повторний прогін замінює саме його, а не
+   * додає ще один рядок.
+   */
+  historyKey?: string;
+}
+
+function fresh<T>(stamped: Stamped<T> | undefined, now: number): T | undefined {
+  if (!stamped) return undefined;
+  return now - stamped.at < LAST_TTL_SECONDS * 1000 ? stamped.value : undefined;
+}
+
+async function readState(env: Env, userId: number): Promise<LastState> {
+  return (await env.SETTINGS.get<LastState>(stateKey(userId), "json")) ?? {};
+}
+
+/**
+ * Оновлює останній прогін одним записом. Передані поля замінюються, решта
+ * лишається як була (якщо ще не застаріла).
+ */
+export async function saveLastRun(
+  env: Env,
+  userId: number,
+  run: { job?: LastJob; spoken?: string; document?: string },
+  now: number = Date.now(),
+): Promise<void> {
+  const previous = await readState(env, userId);
+  const alive = <T>(stamped: Stamped<T> | undefined) =>
+    fresh(stamped, now) === undefined ? undefined : stamped;
+
+  const spoken = run.spoken?.trim();
+  const document = run.document?.trim();
+  const next: LastState = {
+    job: run.job ? { value: run.job, at: now } : alive(previous.job),
+    spoken: spoken ? { value: spoken, at: now } : alive(previous.spoken),
+    document: document ? { value: document, at: now } : alive(previous.document),
+  };
+
+  await env.SETTINGS.put(stateKey(userId), JSON.stringify(next), {
+    expirationTtl: LAST_TTL_SECONDS,
+  });
+}
+
+/**
+ * Остання розшифровка користувача. Потрібна, щоб `/remind` без тексту
+ * підхоплював щойно надиктоване — відповідати на повідомлення в Telegram
+ * незручно, а це найчастіший сценарій.
+ */
+export async function saveLastTranscript(
+  env: Env,
+  userId: number,
+  text: string,
+): Promise<void> {
+  if (!text.trim()) return;
+  await saveLastRun(env, userId, { spoken: text });
+}
+
+export async function loadLastTranscript(env: Env, userId: number): Promise<string> {
+  const spoken = fresh((await readState(env, userId)).spoken, Date.now());
+  if (spoken) return spoken;
+  // Ключ зі старої версії: доживе добу після оновлення й зникне сам.
+  return (await env.SETTINGS.get(`last:${userId}`)) ?? "";
 }
 
 export async function saveLastJob(
@@ -138,13 +206,14 @@ export async function saveLastJob(
   userId: number,
   job: LastJob,
 ): Promise<void> {
-  await env.SETTINGS.put(`job:${userId}`, JSON.stringify(job), {
-    expirationTtl: LAST_TTL_SECONDS,
-  });
+  await saveLastRun(env, userId, { job });
 }
 
 export async function loadLastJob(env: Env, userId: number): Promise<LastJob | null> {
-  const job = await env.SETTINGS.get<LastJob>(`job:${userId}`, "json");
+  const job =
+    fresh((await readState(env, userId)).job, Date.now()) ??
+    // Ключ зі старої версії: доживе добу після оновлення й зникне сам.
+    (await env.SETTINGS.get<LastJob>(`job:${userId}`, "json"));
   if (!job) return null;
 
   // Текстовому прогону нема чого перезавантажувати — джерело зберігається
@@ -175,7 +244,13 @@ export async function takeNoteRequest(env: Env, userId: number): Promise<boolean
   return true;
 }
 
+/**
+ * Знімає очікування, якщо воно є. Викликається на кожному голосовому й
+ * фото, тож спершу дешеве читання: видалення в KV рахується в той самий
+ * добовий ліміт, що й запис, а очікування майже ніколи немає.
+ */
 export async function clearNoteRequest(env: Env, userId: number): Promise<void> {
+  if (!(await env.SETTINGS.get(askKey(userId)))) return;
   await env.SETTINGS.delete(askKey(userId));
 }
 
@@ -186,12 +261,13 @@ export async function saveLastDocument(
   text: string,
 ): Promise<void> {
   if (!text.trim()) return;
-  await env.SETTINGS.put(`doc:${userId}`, text.trim(), {
-    expirationTtl: LAST_TTL_SECONDS,
-  });
+  await saveLastRun(env, userId, { document: text });
 }
 
 export async function loadLastDocument(env: Env, userId: number): Promise<string> {
+  const document = fresh((await readState(env, userId)).document, Date.now());
+  if (document) return document;
+  // Ключ зі старої версії: доживе добу після оновлення й зникне сам.
   return (await env.SETTINGS.get(`doc:${userId}`)) ?? "";
 }
 
@@ -250,11 +326,61 @@ export async function rememberMenu(env: Env, fingerprint: string): Promise<void>
 
 /**
  * Захист від повторної обробки: Telegram перешле оновлення знову, якщо ми
- * не встигли відповісти вчасно. Повертає true, якщо це дублікат.
+ * не встигли відповісти вчасно, а відповідаємо ми лише після обробки.
+ *
+ * Перевірка — це читання, воно дешеве. А от позначку в KV пишемо лише для
+ * повільних оновлень (`claimUpdate`): повтор приходить тільки тоді, коли
+ * обробка тривала довше за терпіння Telegram, тобто для голосових, фото,
+ * довгого тексту й кнопок, що переганяють запис. Коротка команда відповідає
+ * за мить, і позначка для неї — витрачений запис із ліміту в 1 000 на добу.
+ *
+ * Перед KV стоїть пам'ять ізолята: повтор найчастіше потрапляє в той самий
+ * екземпляр і відсікається без жодного звернення до сховища.
  */
-export async function seenUpdate(env: Env, updateId: number): Promise<boolean> {
-  const marker = `update:${updateId}`;
-  if (await env.SETTINGS.get(marker)) return true;
-  await env.SETTINGS.put(marker, "1", { expirationTtl: 600 });
+const UPDATE_TTL_SECONDS = 600;
+const MEMORY_LIMIT = 500;
+const updateKey = (updateId: number) => `update:${updateId}`;
+
+/**
+ * Пам'ять прив'язана до сховища: у робочому Worker'і воно одне на ізолят,
+ * а в тестах кожен тест має своє — і не бачить оновлень сусіда.
+ */
+const recentUpdates = new WeakMap<object, Map<number, number>>();
+
+function memoryFor(env: Env): Map<number, number> {
+  let memory = recentUpdates.get(env.SETTINGS);
+  if (!memory) {
+    memory = new Map();
+    recentUpdates.set(env.SETTINGS, memory);
+  }
+  return memory;
+}
+
+function noteInMemory(env: Env, updateId: number, now: number): boolean {
+  const memory = memoryFor(env);
+  const seenAt = memory.get(updateId);
+  if (seenAt !== undefined && now - seenAt < UPDATE_TTL_SECONDS * 1000) return true;
+
+  memory.set(updateId, now);
+  if (memory.size > MEMORY_LIMIT) {
+    // Map пам'ятає порядок вставки — найстаріші йдуть першими.
+    const oldest = memory.keys().next().value;
+    if (oldest !== undefined) memory.delete(oldest);
+  }
   return false;
+}
+
+/** true, якщо це оновлення вже обробляли (або обробляють просто зараз). */
+export async function seenUpdate(
+  env: Env,
+  updateId: number,
+  now: number = Date.now(),
+): Promise<boolean> {
+  if (noteInMemory(env, updateId, now)) return true;
+  return Boolean(await env.SETTINGS.get(updateKey(updateId)));
+}
+
+/** Позначка в KV для повільного оновлення: інший ізолят теж побачить повтор. */
+export async function claimUpdate(env: Env, updateId: number): Promise<void> {
+  await env.SETTINGS.put(updateKey(updateId), "1", { expirationTtl: UPDATE_TTL_SECONDS });
 }

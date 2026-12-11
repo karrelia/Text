@@ -177,11 +177,11 @@ describe("пошук", () => {
 // рядки замість одного.
 describe("повторний прогін", () => {
   it("переписує ту саму позицію, а не додає нову", async () => {
-    await remember(env, USER, { kind: "voice", text: "перша спроба", sourceId: "AUDIO-1" }, BASE);
+    const first = await remember(env, USER, { kind: "voice", text: "перша спроба" }, BASE);
     await remember(
       env,
       USER,
-      { kind: "voice", text: "друга спроба", sourceId: "AUDIO-1" },
+      { kind: "voice", text: "друга спроба", replaces: first },
       BASE + 60_000,
     );
 
@@ -191,10 +191,17 @@ describe("повторний прогін", () => {
   });
 
   it("різні записи лишаються різними", async () => {
-    await remember(env, USER, { kind: "voice", text: "перше", sourceId: "AUDIO-1" }, BASE);
-    await remember(env, USER, { kind: "voice", text: "друге", sourceId: "AUDIO-2" }, BASE + 60_000);
+    await remember(env, USER, { kind: "voice", text: "перше" }, BASE);
+    await remember(env, USER, { kind: "voice", text: "друге" }, BASE + 60_000);
 
     expect(await recent(env, USER)).toHaveLength(2);
+  });
+
+  it("чужий ключ на заміну не видаляє", async () => {
+    const foreign = await remember(env, 77, { kind: "voice", text: "чуже" }, BASE);
+    await remember(env, USER, { kind: "voice", text: "моє", replaces: foreign }, BASE);
+
+    expect(await recent(env, 77)).toHaveLength(1);
   });
 });
 
