@@ -12,7 +12,7 @@ import {
   stylesKeyboard,
   tweaksKeyboard,
 } from "../keyboards";
-import { OpenRouterError, searchModels, toCsv } from "../openrouter";
+import { OpenRouterError, rankModels, toCsv } from "../openrouter";
 import { type RedoOptions, rerun } from "../pipeline";
 import { PHOTO_TWEAKS, STYLES, TEXT_TWEAKS, TWEAKS, VOICE_TWEAKS } from "../prompts";
 import {
@@ -729,16 +729,22 @@ async function openRedoPicker(
   }
 
   if (kind === "v") {
-    const found = await searchModels(env, "", { imageOnly: true, limit: 8 });
-    const models = found.length > 0 ? found.map((m) => m.id) : PRESET_VISION_MODELS;
     await tg.sendMessage(chatId, texts.REDO_PICK_VISION, {
-      keyboard: modelsKeyboard(models, user.visionModel, PREFIX.redoVision),
+      keyboard: modelsKeyboard(
+        await rankModels(env, PRESET_VISION_MODELS),
+        user.visionModel,
+        PREFIX.redoVision,
+      ),
     });
     return;
   }
 
   await tg.sendMessage(chatId, texts.REDO_PICK_MODEL, {
-    keyboard: modelsKeyboard(PRESET_LLM_MODELS, user.llmModel, PREFIX.redoModel),
+    keyboard: modelsKeyboard(
+      await rankModels(env, PRESET_LLM_MODELS),
+      user.llmModel,
+      PREFIX.redoModel,
+    ),
   });
 }
 

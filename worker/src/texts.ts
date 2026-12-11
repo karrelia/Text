@@ -139,13 +139,21 @@ export const GLOSSARY_TRUNCATED = (kept: number, total: number) =>
   "Щоб усі працювали на розпізнавання, перенесіть найважливіші назви на початок " +
   "або скоротіть список.";
 
+const PRICE_NOTE =
+  "Біля моделі ціна в $ за мільйон токенів: вхід / вихід. Список від найдешевшої.\n\n";
+
 export const MODEL_HELP = (current: string) =>
   "<b>Модель обробки тексту</b>\n\n" +
   "Обери зі списку нижче або знайди будь-яку модель OpenRouter:\n" +
   "<code>/model gemini</code>, <code>/model claude</code>\n\n" +
   "Щоб задати точний ідентифікатор:\n" +
   "<code>/model anthropic/claude-sonnet-5.5</code>\n\n" +
+  PRICE_NOTE +
   `Зараз: <code>${escapeHtml(current)}</code>`;
+
+export const FOUND_MODELS = (query: string) =>
+  `Знайшов за запитом «${escapeHtml(query)}», від найдешевшої ` +
+  "(ціна в $ за мільйон токенів: вхід / вихід):";
 
 export const NO_MATCHES = (query: string) =>
   `Нічого не знайшов за запитом «${escapeHtml(query)}». Спробуй інше слово.`;
@@ -159,6 +167,7 @@ export const VISION_HELP = (current: string) =>
   "Показані лише моделі, що приймають зображення.\n" +
   "Пошук: <code>/vision gemini</code>\n" +
   "Точний ідентифікатор: <code>/vision anthropic/claude-haiku-5.5</code>\n\n" +
+  PRICE_NOTE +
   `Зараз: <code>${escapeHtml(current)}</code>`;
 
 export const MODEL_NOT_VISION = (model: string) =>
@@ -626,9 +635,11 @@ const spendingLine = (cost: Spending) =>
   `${priceTag(cost.now)} · сьогодні ${priceTag(cost.today)}`;
 
 export const REDO_RUNNING = "Переробляю…";
-export const REDO_PICK_MODEL = "Обери модель — і я одразу перероблю цей запис:";
+export const REDO_PICK_MODEL =
+  "Обери модель — і я одразу перероблю цей запис. Ціна в $ за мільйон токенів, від найдешевшої:";
 export const REDO_PICK_STYLE = "Обери стиль — і я одразу перероблю цей запис:";
-export const REDO_PICK_VISION = "Обери модель — і я перечитаю цей знімок:";
+export const REDO_PICK_VISION =
+  "Обери модель — і я перечитаю цей знімок. Ціна в $ за мільйон токенів, від найдешевшої:";
 export const REDO_NOTHING =
   "Немає чого переробляти. Надішли голосове або знімок.";
 export const REDO_NO_AUDIO =

@@ -8,6 +8,7 @@
 
 import { type Env, PROVIDER_TITLES, STT_PROVIDERS, apiKeyFor } from "./env";
 import { STYLES, TWEAKS } from "./prompts";
+import type { ModelChoice, Price } from "./openrouter";
 import type { InlineKeyboard } from "./telegram";
 
 export const CALLBACK_LIMIT = 64;
@@ -65,16 +66,34 @@ export const PRESET_VISION_MODELS = [
   "openai/gpt-6-luna",
 ];
 
+/** «$0.83 / $4.13»: ціна за мільйон токенів, вхід / вихід. */
+export function formatPrice(price: Price): string {
+  if (price.prompt === 0 && price.completion === 0) return "безкоштовно";
+  return `$${amount(price.prompt)} / $${amount(price.completion)}`;
+}
+
+function amount(value: number): string {
+  if (value < 1) return String(Number(value.toFixed(3)));
+  if (value < 100) return String(Number(value.toFixed(2)));
+  return value.toFixed(0);
+}
+
 export function modelsKeyboard(
-  models: string[],
+  models: readonly (string | ModelChoice)[],
   current: string,
   prefix: string = PREFIX.model,
 ): InlineKeyboard {
   const rows = models
-    .map((id) => ({ id, data: prefix + id }))
+    .map((model) => (typeof model === "string" ? { id: model } : model))
+    .map((model) => ({ ...model, data: prefix + model.id }))
     .filter((item) => fits(item.data))
     .map((item) => [
-      { text: `${item.id === current ? "✅ " : ""}${item.id}`, callback_data: item.data },
+      {
+        text:
+          `${item.id === current ? "✅ " : ""}${item.id}` +
+          (item.price ? ` · ${formatPrice(item.price)}` : ""),
+        callback_data: item.data,
+      },
     ]);
   return { inline_keyboard: rows };
 }
