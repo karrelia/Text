@@ -539,6 +539,7 @@ export async function saveReminder(
     // Прибираємо себе через добу після спрацювання, щоб KV не заростав.
     expirationTtl: Math.max(60, Math.ceil((dueAt - Date.now()) / 1000) + 86_400),
   });
+  await lowerNextDue(env, dueAt);
   return key;
 }
 
@@ -658,14 +659,104 @@ export async function takeDeleted(
   return value;
 }
 
-/** Нагадування, час яких настав. Ключі відсортовані, тож беремо з початку. */
-export async function dueReminders(env: Env, now: number): Promise<Reminder[]> {
+// ── Найближче нагадування ────────────────────────────────────────────────────
+
+/**
+ * Час найближчого нагадування, щоб cron не перебирав сховище щохвилини.
+ *
+ * Безкоштовний KV дає лише 1 000 запитів list на добу, а щохвилинний cron —
+ * це 1 440 запусків. Тож list робимо лише тоді, коли щось справді могло
+ * настати, а решту хвилин обходимось одним get (їх 100 000 на добу).
+ *
+ * Ключ навмисно не починається з `rem:`, щоб не потрапляти у вибірку.
+ * Значення — мілісекунди найближчого спрацювання або `none`, якщо
+ * нагадувань немає. Відсутній ключ означає «невідомо» — тоді перебираємо.
+ */
+export const NEXT_DUE_KEY = "next:rem";
+const NO_REMINDERS = "none";
+
+/**
+ * Раз на стільки хвилин перебираємо все попри позначку. KV узгоджується між
+ * регіонами не миттєво, і в рідкісному збігу (нагадування створили саме тоді,
+ * коли cron переписував позначку) вона могла б показати пізніший час. Тоді
+ * нагадування запізниться щонайбільше на цей проміжок, а не загубиться.
+ */
+export const SAFETY_SCAN_MINUTES = 10;
+
+/** Що лежить у позначці: час, `null` — нагадувань немає, `undefined` — невідомо. */
+export function parseNextDue(raw: string | null): number | null | undefined {
+  if (raw === null) return undefined;
+  if (raw === NO_REMINDERS) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+export function formatNextDue(next: number | null): string {
+  return next === null ? NO_REMINDERS : String(next);
+}
+
+/** Чи варто цієї хвилини перебирати нагадування. */
+export function shouldScan(next: number | null | undefined, now: number): boolean {
+  if (Math.floor(now / 60_000) % SAFETY_SCAN_MINUTES === 0) return true;
+  if (next === undefined) return true;
+  if (next === null) return false;
+  return now >= next;
+}
+
+export async function readNextDue(env: Env): Promise<number | null | undefined> {
+  return parseNextDue(await env.SETTINGS.get(NEXT_DUE_KEY));
+}
+
+/**
+ * Посунути позначку раніше, якщо нове нагадування випереджає відоме.
+ * Пишемо лише тоді, коли позначка справді змінюється, — записів у
+ * безкоштовному KV теж лише 1 000 на добу.
+ */
+async function lowerNextDue(env: Env, dueAt: number): Promise<void> {
+  const current = await readNextDue(env);
+  // Невідомо — cron і так перебере все на найближчій хвилині.
+  if (current === undefined) return;
+  if (current !== null && current <= dueAt) return;
+  await env.SETTINGS.put(NEXT_DUE_KEY, formatNextDue(dueAt));
+}
+
+/** Записати позначку, якщо вона відрізняється від того, що вже лежить. */
+export async function writeNextDue(
+  env: Env,
+  next: number | null,
+  current: number | null | undefined,
+): Promise<void> {
+  if (current !== undefined && current === next) return;
+  await env.SETTINGS.put(NEXT_DUE_KEY, formatNextDue(next));
+}
+
+// ── Вибірка тих, що настали ──────────────────────────────────────────────────
+
+export interface ReminderScan {
+  due: Reminder[];
+  /** Найближче з тих, що ще попереду, або `null`, якщо таких немає. */
+  upcoming: number | null;
+  /** Чи вмістився весь перелік в одну відповідь list. */
+  complete: boolean;
+}
+
+/**
+ * Один прохід по всіх нагадуваннях: ті, що настали, і час найближчого
+ * наступного. Ключі впорядковані за користувачем, а не за часом, тож
+ * дивимось усі.
+ */
+export async function scanReminders(env: Env, now: number): Promise<ReminderScan> {
   const listed = await env.SETTINGS.list({ prefix: "rem:", limit: 1000 });
   const due: Reminder[] = [];
+  let upcoming: number | null = null;
 
   for (const entry of listed.keys) {
     const meta = parseKey(entry.name);
-    if (!meta || meta.dueAt > now) continue;
+    if (!meta) continue;
+    if (meta.dueAt > now) {
+      if (upcoming === null || meta.dueAt < upcoming) upcoming = meta.dueAt;
+      continue;
+    }
 
     const value = await env.SETTINGS.get<StoredReminder>(entry.name, "json");
     if (!value) continue;
@@ -682,7 +773,12 @@ export async function dueReminders(env: Env, now: number): Promise<Reminder[]> {
     });
   }
 
-  return due;
+  return { due, upcoming, complete: listed.list_complete !== false };
+}
+
+/** Нагадування, час яких настав. */
+export async function dueReminders(env: Env, now: number): Promise<Reminder[]> {
+  return (await scanReminders(env, now)).due;
 }
 
 /** Розібрати фразу й одразу зберегти. Кидає ReminderError, якщо не вийшло. */
