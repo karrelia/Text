@@ -28,10 +28,13 @@ import {
 import { snoozeKeyboard } from "./keyboards";
 import {
   deleteReminder,
-  dueReminders,
   firedId,
+  readNextDue,
   rememberFired,
   saveReminder,
+  scanReminders,
+  shouldScan,
+  writeNextDue,
 } from "./reminders";
 import { nextAfter } from "./recurrence";
 import { DEFAULT_TIMEZONE, formatLocal, localParts } from "./timezone";
@@ -89,16 +92,36 @@ export default {
     return new Response("ok");
   },
 
-  /** Cron: раз на хвилину розсилає нагадування, час яких настав. */
+  /**
+   * Cron: раз на хвилину розсилає нагадування, час яких настав. Сховище
+   * перебирає лише тоді, коли щось могло настати (див. sendDueReminders).
+   */
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
     await sendDueReminders(env);
     await sendBirthdays(env);
   },
 } satisfies ExportedHandler<Env>;
 
-export async function sendDueReminders(env: Env): Promise<number> {
-  const due = await dueReminders(env, Date.now());
-  if (due.length === 0) return 0;
+export async function sendDueReminders(env: Env, now: number = Date.now()): Promise<number> {
+  // Перебір сховища (list) коштує дорого: безкоштовно їх лише 1 000 на добу,
+  // а cron ходить 1 440 разів. Тож спершу дивимось на позначку найближчого
+  // нагадування — це один дешевий get — і перебираємо лише тоді, коли щось
+  // могло настати.
+  const known = await readNextDue(env);
+  if (!shouldScan(known, now)) return 0;
+
+  const { due, upcoming, complete } = await scanReminders(env, now);
+  // Найближче, що лишиться після цього проходу. Перелік не вмістився — тоді
+  // не знаємо напевно й перебираємо знову на наступній хвилині.
+  let nextDue: number | null = complete ? upcoming : now;
+  const earlier = (at: number) => {
+    nextDue = nextDue === null ? at : Math.min(nextDue, at);
+  };
+
+  if (due.length === 0) {
+    await writeNextDue(env, nextDue, known);
+    return 0;
+  }
 
   const tg = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
   let sent = 0;
@@ -134,6 +157,7 @@ export async function sendDueReminders(env: Env): Promise<number> {
     } catch (error) {
       // Не змогли надіслати — лишаємо запис, спробуємо за хвилину.
       console.error("Не вдалося надіслати нагадування", reminder.key, error);
+      earlier(reminder.dueAt);
       continue;
     }
 
@@ -149,10 +173,12 @@ export async function sendDueReminders(env: Env): Promise<number> {
         next,
         reminder.repeat,
       );
+      earlier(next);
     }
     await deleteReminder(env, reminder.key);
   }
 
+  await writeNextDue(env, nextDue, known);
   return sent;
 }
 
