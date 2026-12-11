@@ -9,6 +9,8 @@ export interface Env {
   GROQ_API_KEY?: string;
   OPENAI_API_KEY?: string;
   WEBHOOK_SECRET?: string;
+  /** Куди слати сповіщення про збої. Порожньо — першому з ALLOWED_USER_IDS. */
+  ALERT_CHAT_ID?: string;
 
   // Змінні з wrangler.toml
   ALLOWED_USER_IDS?: string;

@@ -14,6 +14,12 @@ id = "ЗАМІНИТИ_НА_ID_З_КОМАНДИ_WRANGLER"
 [triggers]
 crons = ["* * * * *"]
 
+# Журнали Workers: помилки й console.log видно в панелі Cloudflare
+# (Workers → voice2text-ua → Logs). На безкоштовному плані — 200 000 подій
+# на добу, зберігаються три дні; KV це не чіпає.
+[observability]
+enabled = true
+
 [vars]
 # Рушій розпізнавання за замовчуванням: groq | openai
 STT_PROVIDER = "groq"
@@ -53,3 +59,7 @@ OPENROUTER_APP_TITLE = "Voice2Text UA Bot"
 # Список дозволених Telegram ID теж секрет, а не змінна — інакше він
 # лежав би в git і зникав при кожному оновленні коду:
 #   npx wrangler secret put ALLOWED_USER_IDS
+#
+# Сповіщення про збої йдуть першому ID з ALLOWED_USER_IDS. Щоб слати їх
+# в інший чат, задайте його ID (необов'язково):
+#   npx wrangler secret put ALERT_CHAT_ID

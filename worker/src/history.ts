@@ -87,22 +87,22 @@ export function historyKey(userId: number, at: number, text: string): string {
 }
 
 /**
- * Кладе запис в історію. `sourceId` — file_id знімка чи голосового: доки
- * він відомий, повторний прогін тим самим записом переписує ту саму
- * позицію, а не плодить копії кожного разу, коли ви змінили модель.
+ * Кладе запис в історію й повертає його ключ.
+ *
+ * `replaces` — ключ запису, який цей прогін замінює: повторний прогін тим
+ * самим записом переписує ту саму позицію, а не плодить копії кожного разу,
+ * коли ви змінили модель. Ключ попереднього прогону зберігається разом з
+ * останнім завданням (`LastJob.historyKey`), тож окремий покажчик у KV —
+ * ще один запис на кожне голосове — більше не потрібен.
  */
 export async function remember(
   env: Env,
   userId: number,
-  item: { kind: "voice" | "photo" | "text"; text: string; sourceId?: string },
+  item: { kind: "voice" | "photo" | "text"; text: string; replaces?: string },
   at: number = Date.now(),
-): Promise<void> {
+): Promise<string> {
   const text = item.text.trim();
-  if (!text) return;
-
-  const pointer = item.sourceId ? `histof:${userId}:${item.sourceId}` : "";
-  const previous = pointer ? await env.SETTINGS.get(pointer) : null;
-  if (previous) await env.SETTINGS.delete(previous);
+  if (!text) return "";
 
   const key = historyKey(userId, at, text);
   const value: StoredItem = { at, kind: item.kind, text };
@@ -110,10 +110,15 @@ export async function remember(
     expirationTtl: HISTORY_TTL_SECONDS,
   });
 
-  if (pointer) {
-    // Покажчик живе добу — рівно стільки, скільки можна перепрогнати запис.
-    await env.SETTINGS.put(pointer, key, { expirationTtl: 86_400 });
+  // Спершу новий, потім прибираємо старий: якщо між діями щось урветься,
+  // краще зайвий рядок в історії, ніж загублений запис. Чужий ключ сюди
+  // потрапити не повинен, але перевірка префікса нічого не коштує.
+  const previous = item.replaces ?? "";
+  if (previous && previous !== key && previous.startsWith(prefixFor(userId))) {
+    await env.SETTINGS.delete(previous);
   }
+
+  return key;
 }
 
 async function load(env: Env, keys: string[]): Promise<HistoryItem[]> {

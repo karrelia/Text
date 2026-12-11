@@ -4,9 +4,14 @@
  * Обробку робимо синхронно, до відповіді Telegram: у Workers немає ліміту
  * на тривалість HTTP-запиту, поки клієнт під'єднаний, а waitUntil() дав би
  * лише 30 секунд і різав би довгі записи. Від повторів, які Telegram шле
- * при затримці, захищає дедуплікація за update_id.
+ * при затримці, захищає дедуплікація за update_id (див. seenUpdate).
+ *
+ * Про збої, яких людина в чаті не бачить (падіння обробки, cron,
+ * ненадіслані нагадування), власник дізнається з короткого сповіщення в
+ * Telegram — див. alerts.ts.
  */
 
+import { alertOwner } from "./alerts";
 import { type Env, allowedUserIds } from "./env";
 import { handleCallback } from "./handlers/callbacks";
 import { COMMANDS, handleCommand, parseCommand } from "./handlers/commands";
@@ -39,6 +44,7 @@ import {
 import { nextAfter } from "./recurrence";
 import { DEFAULT_TIMEZONE, formatLocal, localParts } from "./timezone";
 import {
+  claimUpdate,
   loadLastJob,
   menuPublished,
   rememberMenu,
@@ -87,6 +93,7 @@ export default {
       // Відповідаємо 200 у будь-якому разі: інакше Telegram шле оновлення
       // по колу, і кожна спроба коштує грошей на API.
       console.error("Помилка обробки оновлення", error);
+      await alertOwner(env, "update", error);
     }
 
     return new Response("ok");
@@ -97,10 +104,29 @@ export default {
    * перебирає лише тоді, коли щось могло настати (див. sendDueReminders).
    */
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
-    await sendDueReminders(env);
-    await sendBirthdays(env);
+    await runScheduled(env);
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Обидві задачі cron незалежні: збій нагадувань не має зупиняти привітання,
+ * і навпаки. Помилку не кидаємо далі — Cloudflare однаково нічого з нею не
+ * зробить, крім рядка в журналі, а власник отримає сповіщення.
+ */
+export async function runScheduled(env: Env): Promise<void> {
+  try {
+    await sendDueReminders(env);
+  } catch (error) {
+    console.error("Збій розсилки нагадувань", error);
+    await alertOwner(env, "cron", error);
+  }
+  try {
+    await sendBirthdays(env);
+  } catch (error) {
+    console.error("Збій привітань", error);
+    await alertOwner(env, "cron", error);
+  }
+}
 
 export async function sendDueReminders(env: Env, now: number = Date.now()): Promise<number> {
   // Перебір сховища (list) коштує дорого: безкоштовно їх лише 1 000 на добу,
@@ -157,6 +183,7 @@ export async function sendDueReminders(env: Env, now: number = Date.now()): Prom
     } catch (error) {
       // Не змогли надіслати — лишаємо запис, спробуємо за хвилину.
       console.error("Не вдалося надіслати нагадування", reminder.key, error);
+      await alertOwner(env, "reminder", error);
       earlier(reminder.dueAt);
       continue;
     }
@@ -210,6 +237,7 @@ export async function sendBirthdays(env: Env): Promise<number> {
         sent += 1;
       } catch (error) {
         console.error("Не вдалося привітати", person.name, error);
+        await alertOwner(env, "birthday", error);
       }
     }
   }
@@ -219,6 +247,9 @@ export async function sendBirthdays(env: Env): Promise<number> {
 
 export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
   if (await seenUpdate(env, update.update_id)) return;
+  // Позначку в KV ставимо лише перед повільною обробкою — там, де Telegram
+  // може не дочекатися відповіді й надіслати те саме оновлення вдруге.
+  const claim = () => claimUpdate(env, update.update_id);
 
   const tg = new TelegramClient(env.TELEGRAM_BOT_TOKEN);
   const allowed = allowedUserIds(env);
@@ -229,6 +260,8 @@ export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
       await tg.answerCallback(query.id, "Немає доступу", true);
       return;
     }
+    // Кнопки часто переганяють запис або кличуть модель — це довго.
+    await claim();
     await handleCallback(env, tg, query);
     return;
   }
@@ -257,6 +290,7 @@ export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
     }
 
     if (awaitingNote) {
+      await claim();
       await applyOwnNote(env, tg, message.chat.id, userId, message.text);
       return;
     }
@@ -267,6 +301,7 @@ export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
 
     // Довгий текст пересилають не просто так: людина хоче знати, про що це.
     if (message.text.trim().length >= READ_THRESHOLD) {
+      await claim();
       await handleLongText(env, tg, message.chat.id, userId, message.text.trim());
       return;
     }
@@ -276,11 +311,13 @@ export async function handleUpdate(env: Env, update: TgUpdate): Promise<void> {
   }
 
   if (extractAudio(message)) {
+    await claim();
     await handleAudioMessage(env, tg, message, userId);
     return;
   }
 
   if (extractPhoto(message)) {
+    await claim();
     await handlePhotoMessage(env, tg, message, userId);
     return;
   }

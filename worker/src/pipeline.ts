@@ -48,15 +48,14 @@ import {
   saveReminder,
   stashDeleted,
 } from "./reminders";
+import { alertOwner, ownerChatId } from "./alerts";
 import {
   type LastJob,
   type UserSettings,
   addSpending,
   clearNoteRequest,
   loadSettings,
-  saveLastDocument,
-  saveLastJob,
-  saveLastTranscript,
+  saveLastRun,
 } from "./settings";
 import { TranscriptionError, transcribe } from "./stt";
 import {
@@ -174,15 +173,20 @@ export async function runVoice(
     // Для генеративних режимів вивід — це промт, а не сказане, тож і для
     // пам'яті, і для нагадувань беремо саме мовлення.
     spoken = styleKind(style) === "generate" ? transcript : cleaned;
-    await saveLastTranscript(env, userId, spoken);
-    await saveLastJob(env, userId, { ...job, transcript });
-    await remember(env, userId, {
+    // Історія й останній прогін — два записи в KV на голосове, менше не
+    // вийде: ліміт безкоштовного плану — 1 000 записів на добу.
+    const historyKey = await remember(env, userId, {
       kind: "voice",
       text: spoken,
-      sourceId: job.fileId,
+      replaces: job.historyKey,
+    });
+    await saveLastRun(env, userId, {
+      job: { ...job, transcript, historyKey },
+      spoken,
     });
   } catch (error) {
     await tg.editMessage(chatId, status.message_id, describe(error), { html: true });
+    await alertIfNotOwner(env, userId, error);
     return;
   }
 
@@ -251,6 +255,7 @@ export async function runText(
     summary = await digest(env, source, user, note);
   } catch (error) {
     await tg.editMessage(chatId, status.message_id, describe(error), { html: true });
+    await alertIfNotOwner(env, userId, error);
     return;
   }
 
@@ -265,9 +270,12 @@ export async function runText(
     await tg.sendMessage(chatId, part);
   }
 
-  await saveLastJob(env, userId, job);
-  await saveLastDocument(env, userId, summary);
-  await remember(env, userId, { kind: "text", text: summary });
+  const historyKey = await remember(env, userId, {
+    kind: "text",
+    text: summary,
+    replaces: job.historyKey,
+  });
+  await saveLastRun(env, userId, { job: { ...job, historyKey }, document: summary });
 
   await tg.sendMessage(chatId, texts.REDO_HINT(note, await countCost(env, userId)), {
     html: true,
@@ -376,6 +384,7 @@ export async function runPhoto(
     );
   } catch (error) {
     await tg.editMessage(chatId, status.message_id, describe(error), { html: true });
+    await alertIfNotOwner(env, userId, error);
     return;
   }
 
@@ -393,9 +402,12 @@ export async function runPhoto(
 
   // Зчитане лишається під рукою: одна кнопка перечитає іншою моделлю,
   // друга перенесе в таблицю для Excel.
-  await saveLastDocument(env, userId, text);
-  await saveLastJob(env, userId, job);
-  await remember(env, userId, { kind: "photo", text, sourceId: job.fileId });
+  const historyKey = await remember(env, userId, {
+    kind: "photo",
+    text,
+    replaces: job.historyKey,
+  });
+  await saveLastRun(env, userId, { job: { ...job, historyKey }, document: text });
   await tg.sendMessage(chatId, texts.REDO_HINT(job.note ?? "", await countCost(env, userId)), {
     html: true,
     keyboard: photoResultKeyboard(
@@ -756,6 +768,17 @@ async function manageByVoice(
     }
     throw error;
   }
+}
+
+/**
+ * Помилку бачить той, хто надіслав запис. Якщо це не власник, власник
+ * інакше про неї й не дізнався б — а саме він може поповнити рахунок
+ * OpenRouter чи замінити ключ.
+ */
+async function alertIfNotOwner(env: Env, userId: number, error: unknown): Promise<void> {
+  if (error instanceof TelegramError && /too big/i.test(error.message)) return;
+  if (userId === ownerChatId(env)) return;
+  await alertOwner(env, "pipeline", error);
 }
 
 function describe(error: unknown): string {
