@@ -27,10 +27,10 @@ GROQ_WHISPER_MODEL = "whisper-large-v3"
 OPENAI_WHISPER_MODEL = "whisper-1"
 
 # Модель редагування тексту (через OpenRouter)
-LLM_MODEL = "google/gemini-2.5-flash"
+LLM_MODEL = "google/gemini-3.8-flash"
 
 # Модель для читання тексту з фото (має приймати зображення)
-VISION_MODEL = "google/gemini-2.5-flash"
+VISION_MODEL = "google/gemini-3.8-flash"
 
 # Часовий пояс для нагадувань. Перехід на літній час враховується сам.
 TIMEZONE = "Europe/Kyiv"

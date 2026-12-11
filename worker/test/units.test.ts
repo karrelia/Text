@@ -331,10 +331,10 @@ describe("розбиття довгої відповіді", () => {
 
 describe("клавіатури", () => {
   it("позначає поточну модель", () => {
-    const keyboard = modelsKeyboard(PRESET_LLM_MODELS, "openai/gpt-5");
+    const keyboard = modelsKeyboard(PRESET_LLM_MODELS, "openai/gpt-6-luna");
     const marked = keyboard.inline_keyboard.flat().filter((button) => button.text.startsWith("✅"));
     expect(marked).toHaveLength(1);
-    expect(marked[0]?.callback_data).toBe(`${PREFIX.model}openai/gpt-5`);
+    expect(marked[0]?.callback_data).toBe(`${PREFIX.model}openai/gpt-6-luna`);
   });
 
   it("не показує моделі, що не влазять у callback_data", () => {

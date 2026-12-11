@@ -26,11 +26,14 @@ export interface UserSettings {
 /** Те, що реально лежить у KV: лише явно змінені користувачем поля. */
 type StoredSettings = Partial<UserSettings>;
 
+/** Типова модель OpenRouter для тексту й фото, якщо у wrangler.toml нічого не задано. */
+export const DEFAULT_MODEL = "google/gemini-3.8-flash";
+
 export function defaultsFor(env: Env): UserSettings {
   const provider = defaultProvider(env);
   return {
-    llmModel: env.LLM_MODEL || "google/gemini-2.5-flash",
-    visionModel: env.VISION_MODEL || "google/gemini-2.5-flash",
+    llmModel: env.LLM_MODEL || DEFAULT_MODEL,
+    visionModel: env.VISION_MODEL || DEFAULT_MODEL,
     sttProvider: provider,
     sttModel: defaultSttModel(env, provider),
     style: DEFAULT_STYLE,

@@ -15,20 +15,20 @@ from .services.stt import PROVIDER_TITLES
 
 #: Моделі-«за замовчуванням», які показуються без пошуку.
 PRESET_LLM_MODELS = (
-    "google/gemini-2.5-flash",
-    "google/gemini-2.5-pro",
-    "anthropic/claude-sonnet-4.5",
-    "anthropic/claude-haiku-4.5",
-    "openai/gpt-5-mini",
-    "openai/gpt-5",
-    "meta-llama/llama-3.3-70b-instruct",
-    "qwen/qwen3-235b-a22b",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.1-flash-lite",
+    "anthropic/claude-haiku-5.5",
+    "anthropic/claude-sonnet-5.5",
+    "openai/gpt-6-luna",
+    "openai/gpt-6.2-sol",
+    "deepseek/deepseek-v4.1-flash",
+    "qwen/qwen3-235b-a22b-2507",
 )
 
 PRESET_AUDIO_MODELS = (
-    "google/gemini-2.5-flash",
-    "google/gemini-2.5-pro",
-    "openai/gpt-4o-audio-preview",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.1-flash-lite",
+    "openai/gpt-audio-mini",
 )
 
 
